@@ -1,0 +1,316 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create project
+        run: |
+          mkdir -p CrosshairOverlay/app/src/main/java/com/example/crosshair
+          cd CrosshairOverlay
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "CrosshairOverlay"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.nonTransitiveRClass=true
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.crosshair"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.crosshair"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:label="Crosshair"
+                  android:icon="@android:drawable/ic_menu_compass"
+                  android:theme="@android:style/Theme.Material.Light">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".CrosshairService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="screen_crosshair_overlay" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/example/crosshair/CrosshairService.kt <<'EOF'
+          package com.example.crosshair
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.content.pm.ServiceInfo
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Build
+          import android.os.IBinder
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+
+          class CrosshairService : Service() {
+
+              companion object {
+                  @Volatile
+                  var running = false
+              }
+
+              private lateinit var wm: WindowManager
+              private lateinit var prefs: SharedPreferences
+              private var dot: View? = null
+
+              private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> applyStyle() }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  startAsForeground()
+
+                  val v = View(this)
+                  dot = v
+                  wm.addView(v, WindowManager.LayoutParams(
+                      sizePx(), sizePx(),
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  ).apply { gravity = Gravity.CENTER })
+
+                  applyStyle()
+                  prefs.registerOnSharedPreferenceChangeListener(listener)
+                  running = true
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
+
+              override fun onDestroy() {
+                  running = false
+                  prefs.unregisterOnSharedPreferenceChangeListener(listener)
+                  dot?.let { wm.removeView(it) }
+                  dot = null
+                  super.onDestroy()
+              }
+
+              private fun sizePx(): Int =
+                  (prefs.getInt("size", 6) * resources.displayMetrics.density).toInt()
+
+              private fun applyStyle() {
+                  val v = dot ?: return
+                  v.background = GradientDrawable().apply {
+                      shape = GradientDrawable.OVAL
+                      setColor(prefs.getInt("color", Color.RED))
+                  }
+                  val lp = v.layoutParams as WindowManager.LayoutParams
+                  lp.width = sizePx()
+                  lp.height = sizePx()
+                  wm.updateViewLayout(v, lp)
+              }
+
+              private fun startAsForeground() {
+                  val channelId = "crosshair"
+                  val builder = if (Build.VERSION.SDK_INT >= 26) {
+                      val nm = getSystemService(NotificationManager::class.java)
+                      nm.createNotificationChannel(
+                          NotificationChannel(channelId, "Crosshair", NotificationManager.IMPORTANCE_LOW)
+                      )
+                      Notification.Builder(this, channelId)
+                  } else {
+                      Notification.Builder(this)
+                  }
+                  val n = builder
+                      .setContentTitle("Прицел включён")
+                      .setSmallIcon(android.R.drawable.ic_menu_compass)
+                      .build()
+
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/crosshair/MainActivity.kt <<'EOF'
+          package com.example.crosshair
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.graphics.Color
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.CompoundButton
+          import android.widget.LinearLayout
+          import android.widget.SeekBar
+          import android.widget.Switch
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+
+              private lateinit var prefs: SharedPreferences
+              private lateinit var toggle: Switch
+
+              private val toggleListener = CompoundButton.OnCheckedChangeListener { _, on ->
+                  if (on) startCrosshair() else stopCrosshair()
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                  val pad = (20 * resources.displayMetrics.density).toInt()
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(pad, pad, pad, pad)
+                  }
+
+                  toggle = Switch(this).apply {
+                      text = "Включить прицел"
+                      textSize = 18f
+                  }
+                  root.addView(toggle)
+
+                  root.addView(TextView(this).apply {
+                      text = "Размер точки"
+                      setPadding(0, pad, 0, 0)
+                  })
+                  root.addView(SeekBar(this).apply {
+                      max = 28
+                      progress = prefs.getInt("size", 6) - 2
+                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                              prefs.edit().putInt("size", p + 2).apply()
+                          }
+                          override fun onStartTrackingTouch(s: SeekBar?) {}
+                          override fun onStopTrackingTouch(s: SeekBar?) {}
+                      })
+                  })
+
+                  root.addView(TextView(this).apply {
+                      text = "Цвет"
+                      setPadding(0, pad, 0, 0)
+                  })
+                  val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  listOf("Красный" to Color.RED, "Зелёный" to Color.GREEN, "Белый" to Color.WHITE)
+                      .forEach { (name, c) ->
+                          row.addView(Button(this).apply {
+                              text = name
+                              setOnClickListener { prefs.edit().putInt("color", c).apply() }
+                          })
+                      }
+                  root.addView(row)
+
+                  setContentView(root)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  toggle.setOnCheckedChangeListener(null)
+                  toggle.isChecked = CrosshairService.running
+                  toggle.setOnCheckedChangeListener(toggleListener)
+              }
+
+              private fun startCrosshair() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      toggle.isChecked = false
+                      startActivity(
+                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                      )
+                      return
+                  }
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+                  val i = Intent(this, CrosshairService::class.java)
+                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+              }
+
+              private fun stopCrosshair() {
+                  stopService(Intent(this, CrosshairService::class.java))
+              }
+          }
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build
+        run: gradle assembleDebug
+        working-directory: CrosshairOverlay
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: CrosshairOverlay/app/build/outputs/apk/debug/app-debug.apk
