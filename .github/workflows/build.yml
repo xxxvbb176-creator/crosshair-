@@ -909,8 +909,9 @@ jobs:
                           if (stack.isEmpty()) {
                               when {
                                   pos < rootUris.size -> openRoot(this@Pane, rootUris[pos])
-                                  pos == rootUris.size -> addRoot(false)
-                                  else -> addRoot(true)
+                                  pos == rootUris.size -> addRoot(2)
+                                  pos == rootUris.size + 1 -> addRoot(0)
+                                  else -> addRoot(1)
                               }
                           } else if (pos in items.indices) {
                               val f = items[pos]
@@ -985,7 +986,11 @@ jobs:
                           pathView.text = "Мои папки"
                           items = emptyList()
                           val names = rootUris.map { rootName(it) } +
-                              listOf("[+] Добавить папку", "[+] Попробовать Android/data")
+                              listOf(
+                                  "[+] Папка Blockman Go (Android/data)",
+                                  "[+] Добавить другую папку",
+                                  "[+] Android/data целиком"
+                              )
                           list.adapter = ArrayAdapter(this@MoverActivity, android.R.layout.simple_list_item_1, names)
                       } else {
                           items = stack.last().listFiles().sortedWith(
@@ -1102,15 +1107,24 @@ jobs:
                   prefs.edit().putStringSet("roots", rootUris.map { it.toString() }.toSet()).apply()
               }
 
-              private fun addRoot(androidData: Boolean) {
+              private fun addRoot(mode: Int) {
                   val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
                       rw or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                   )
-                  if (androidData) {
+                  if (mode == 1) {
                       i.putExtra(
                           "android.provider.extra.INITIAL_URI",
                           Uri.parse("content://com.android.externalstorage.documents/document/primary%3AAndroid%2Fdata")
                       )
+                  } else if (mode == 2) {
+                      i.putExtra(
+                          "android.provider.extra.INITIAL_URI",
+                          Uri.parse(
+                              "content://com.android.externalstorage.documents/document/" +
+                                  "primary%3AAndroid%2Fdata%2Fcom.sandboxol.blockymods"
+                          )
+                      )
+                      toast("Нажми «Использовать эту папку» внизу экрана")
                   }
                   startActivityForResult(i, 1)
               }
