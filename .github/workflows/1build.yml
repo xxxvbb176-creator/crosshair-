@@ -1,13 +1,7 @@
-name: Build APK
-
+name: Build BG Menu APK
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
-
-permissions:
-  contents: read
-
+  workflow_dispatch:
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,12 +11,12 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17' 
+          java-version: '17'
 
-- name: Install Android SDK
-  run: |
-    yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-    $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Install Android SDK
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -32,11 +26,14 @@ jobs:
         run: unzip -q BG_Menu_source.zip -d project
 
       - name: Build debug APK
-        run: gradle -p project :app:assembleDebug --no-daemon
+        run: |
+          S=$(find project \( -name settings.gradle -o -name settings.gradle.kts \) | head -1)
+          if [ -z "$S" ]; then echo "settings.gradle not found"; find project | head -50; exit 1; fi
+          cd "$(dirname "$S")"
+          gradle assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: BG-Menu-APK
-          path: project/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          path: project/**/build/outputs/apk/debug/*.apk
