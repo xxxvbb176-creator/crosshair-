@@ -89,6 +89,7 @@ jobs:
 
                   <activity
                       android:name=".MoverActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
                       android:exported="false" />
 
                   <receiver
@@ -549,7 +550,7 @@ jobs:
                           btn("Перенос файлов") {
                               startActivity(Intent(this, MoverActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                           }
-                          hint("Выбери файлы, открой любую папку и нажми «Вставить сюда». Всё на одном экране.")
+                          hint("Две панели на одном экране: открой папки сверху и снизу, зажми файл и перетащи в другую панель.")
                           btn("Системный проводник") { openSystemFiles() }
                           hint("Откроется системный файловый менеджер телефона.")
                       }
@@ -835,10 +836,15 @@ jobs:
 
           import android.app.Activity
           import android.app.AlertDialog
+          import android.content.ClipData
           import android.content.Context
           import android.content.Intent
+          import android.graphics.Color
           import android.net.Uri
           import android.os.Bundle
+          import android.view.DragEvent
+          import android.view.Gravity
+          import android.view.View
           import android.view.ViewGroup
           import android.widget.ArrayAdapter
           import android.widget.Button
@@ -851,38 +857,206 @@ jobs:
 
           class MoverActivity : Activity() {
 
-              private val stack = ArrayList<DocumentFile>()
-              private var items: List<DocumentFile> = emptyList()
-              private val selected = ArrayList<DocumentFile>()
-              private var clip: List<DocumentFile> = emptyList()
-              private var clipMove = false
-              private var busy = false
               private val rootUris = ArrayList<Uri>()
+              private var moveMode = true
+              private var busy = false
+              private var dragItems: List<DocumentFile> = emptyList()
 
-              private lateinit var pathView: TextView
-              private lateinit var list: ListView
-              private lateinit var bar: LinearLayout
+              private lateinit var top: Pane
+              private lateinit var bottom: Pane
+              private lateinit var active: Pane
+              private lateinit var modeBtn: Button
 
               private val prefs by lazy { getSharedPreferences("cfg", Context.MODE_PRIVATE) }
               private val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+              // ------------------------------------------------------------------- pane
+
+              private inner class Pane {
+                  val stack = ArrayList<DocumentFile>()
+                  var items: List<DocumentFile> = emptyList()
+                  val selected = ArrayList<DocumentFile>()
+                  val pathView = TextView(this@MoverActivity)
+                  val list = ListView(this@MoverActivity)
+                  val box = LinearLayout(this@MoverActivity)
+
+                  init {
+                      box.orientation = LinearLayout.VERTICAL
+                      val head = LinearLayout(this@MoverActivity)
+                      head.orientation = LinearLayout.HORIZONTAL
+                      head.gravity = Gravity.CENTER_VERTICAL
+                      pathView.textSize = 13f
+                      pathView.setPadding(dp(6), dp(6), dp(6), dp(6))
+                      head.addView(pathView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                      val rootsBtn = Button(this@MoverActivity)
+                      rootsBtn.text = "Мои папки"
+                      rootsBtn.textSize = 11f
+                      rootsBtn.setOnClickListener {
+                          setActive(this@Pane)
+                          stack.clear()
+                          selected.clear()
+                          refresh()
+                      }
+                      head.addView(rootsBtn)
+                      box.addView(head)
+                      box.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+                      list.setOnItemClickListener { _, _, pos, _ ->
+                          setActive(this@Pane)
+                          if (stack.isEmpty()) {
+                              when {
+                                  pos < rootUris.size -> openRoot(this@Pane, rootUris[pos])
+                                  pos == rootUris.size -> addRoot(false)
+                                  else -> addRoot(true)
+                              }
+                          } else if (pos in items.indices) {
+                              val f = items[pos]
+                              if (f.isDirectory) {
+                                  selected.clear()
+                                  stack.add(f)
+                                  refresh()
+                              } else {
+                                  toggle(f)
+                              }
+                          }
+                      }
+
+                      list.setOnItemLongClickListener { _, v, pos, _ ->
+                          setActive(this@Pane)
+                          if (stack.isEmpty()) {
+                              if (pos < rootUris.size) confirmRemoveRoot(pos)
+                          } else if (pos in items.indices) {
+                              val f = items[pos]
+                              if (selected.none { it.uri == f.uri }) {
+                                  selected.clear()
+                                  selected.add(f)
+                              }
+                              dragItems = ArrayList(selected)
+                              v.startDragAndDrop(
+                                  ClipData.newPlainText("files", "files"),
+                                  View.DragShadowBuilder(v),
+                                  null,
+                                  0
+                              )
+                          }
+                          true
+                      }
+
+                      list.setOnDragListener { _, e ->
+                          when (e.action) {
+                              DragEvent.ACTION_DRAG_STARTED -> true
+                              DragEvent.ACTION_DRAG_ENTERED -> {
+                                  pathView.setBackgroundColor(Color.argb(110, 40, 190, 90))
+                                  true
+                              }
+                              DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                                  paintHeader()
+                                  true
+                              }
+                              DragEvent.ACTION_DROP -> {
+                                  paintHeader()
+                                  handleDrop(this@Pane, list.pointToPosition(e.x.toInt(), e.y.toInt()))
+                                  true
+                              }
+                              else -> true
+                          }
+                      }
+                  }
+
+                  fun paintHeader() {
+                      pathView.setBackgroundColor(
+                          if (active === this) Color.argb(70, 40, 130, 240) else Color.TRANSPARENT
+                      )
+                  }
+
+                  fun toggle(f: DocumentFile) {
+                      val idx = list.firstVisiblePosition
+                      val ex = selected.firstOrNull { it.uri == f.uri }
+                      if (ex != null) selected.remove(ex) else selected.add(f)
+                      refresh()
+                      list.setSelection(idx)
+                  }
+
+                  fun refresh() {
+                      if (stack.isEmpty()) {
+                          pathView.text = "Мои папки"
+                          items = emptyList()
+                          val names = rootUris.map { rootName(it) } +
+                              listOf("[+] Добавить папку", "[+] Попробовать Android/data")
+                          list.adapter = ArrayAdapter(this@MoverActivity, android.R.layout.simple_list_item_1, names)
+                      } else {
+                          items = stack.last().listFiles().sortedWith(
+                              compareByDescending<DocumentFile> { it.isDirectory }.thenBy { it.name?.lowercase() }
+                          )
+                          val names = items.map { f ->
+                              val mark = if (selected.any { it.uri == f.uri }) "✓ " else ""
+                              val dir = if (f.isDirectory) "[папка] " else ""
+                              mark + dir + (f.name ?: "?")
+                          }
+                          list.adapter = ArrayAdapter(this@MoverActivity, android.R.layout.simple_list_item_1, names)
+                          pathView.text = stack.joinToString("/") { it.name ?: "?" }
+                      }
+                      paintHeader()
+                  }
+
+                  fun up(): Boolean {
+                      return when {
+                          stack.size > 1 -> {
+                              stack.removeAt(stack.size - 1)
+                              selected.clear()
+                              refresh()
+                              true
+                          }
+                          stack.size == 1 -> {
+                              stack.clear()
+                              selected.clear()
+                              refresh()
+                              true
+                          }
+                          else -> false
+                      }
+                  }
+              }
+
+              // ----------------------------------------------------------------- screen
+
               override fun onCreate(b: Bundle?) {
                   super.onCreate(b)
-                  val pad = (10 * resources.displayMetrics.density).toInt()
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(pad, pad, pad, pad)
+                  val pad = dp(8)
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(pad, pad, pad, pad)
+
+                  top = Pane()
+                  bottom = Pane()
+                  active = top
+
+                  val hint = TextView(this)
+                  hint.textSize = 12f
+                  hint.text = "Открой нужные папки сверху и снизу. Зажми файл и перетащи его в другую часть экрана."
+                  root.addView(hint)
+
+                  root.addView(top.box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+                  val bar = LinearLayout(this)
+                  bar.orientation = LinearLayout.HORIZONTAL
+                  modeBtn = Button(this)
+                  modeBtn.textSize = 11f
+                  modeBtn.setOnClickListener {
+                      moveMode = !moveMode
+                      updateModeText()
                   }
-                  pathView = TextView(this).apply { textSize = 15f }
-                  root.addView(pathView)
-                  root.addView(TextView(this).apply {
-                      textSize = 12f
-                      text = "Нажми на файл, чтобы выбрать. Удерживай, чтобы выбрать папку."
-                  })
-                  list = ListView(this)
-                  root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-                  bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  updateModeText()
+                  bar.addView(modeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
+                  addBarBtn(bar, "↓ Вниз") { sendSelected(top, bottom) }
+                  addBarBtn(bar, "↑ Вверх") { sendSelected(bottom, top) }
+                  addBarBtn(bar, "Новая папка") { newFolder(active) }
                   root.addView(bar)
+
+                  root.addView(bottom.box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
                   setContentView(root)
 
                   val persisted = contentResolver.persistedUriPermissions.map { it.uri }
@@ -890,107 +1064,36 @@ jobs:
                       val u = Uri.parse(s)
                       if (persisted.contains(u)) rootUris.add(u)
                   }
-
-                  list.setOnItemClickListener { _, _, pos, _ ->
-                      if (stack.isEmpty()) {
-                          when {
-                              pos < rootUris.size -> openRoot(rootUris[pos])
-                              pos == rootUris.size -> addRoot(false)
-                              else -> addRoot(true)
-                          }
-                      } else {
-                          val f = items[pos]
-                          if (f.isDirectory) {
-                              selected.clear()
-                              stack.add(f)
-                              refresh()
-                          } else {
-                              toggle(f)
-                          }
-                      }
-                  }
-                  list.setOnItemLongClickListener { _, _, pos, _ ->
-                      if (stack.isEmpty()) {
-                          if (pos < rootUris.size) confirmRemoveRoot(pos)
-                      } else {
-                          toggle(items[pos])
-                      }
-                      true
-                  }
-                  refresh()
+                  top.refresh()
+                  bottom.refresh()
               }
 
-              // ------------------------------------------------------------------ screens
+              private fun addBarBtn(bar: LinearLayout, t: String, onClick: () -> Unit) {
+                  val bt = Button(this)
+                  bt.text = t
+                  bt.textSize = 11f
+                  bt.setOnClickListener { onClick() }
+                  bar.addView(bt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+              }
 
-              private fun refresh() {
-                  if (stack.isEmpty()) {
-                      pathView.text = "Мои папки"
-                      items = emptyList()
-                      val names = rootUris.map { rootName(it) } +
-                          listOf("[+] Добавить папку", "[+] Попробовать Android/data")
-                      list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names)
-                  } else {
-                      items = stack.last().listFiles().sortedWith(
-                          compareByDescending<DocumentFile> { it.isDirectory }.thenBy { it.name?.lowercase() }
-                      )
-                      val names = items.map { f ->
-                          val mark = if (selected.any { it.uri == f.uri }) "✓ " else ""
-                          val dir = if (f.isDirectory) "[папка] " else ""
-                          mark + dir + (f.name ?: "?")
-                      }
-                      list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, names)
-                      pathView.text = stack.joinToString("/") { it.name ?: "?" }
-                      if (items.isEmpty()) toast("Папка пуста или нет доступа")
-                  }
-                  buildBar()
+              private fun updateModeText() {
+                  modeBtn.text = if (moveMode) "Режим: ПЕРЕНОС" else "Режим: КОПИЯ"
+              }
+
+              private fun setActive(p: Pane) {
+                  active = p
+                  top.paintHeader()
+                  bottom.paintHeader()
+              }
+
+              private fun refreshBoth() {
+                  top.refresh()
+                  bottom.refresh()
               }
 
               private fun rootName(u: Uri): String {
                   val d = DocumentFile.fromTreeUri(this, u)
                   return "[корень] " + (d?.name ?: u.lastPathSegment ?: "?")
-              }
-
-              private fun addBtn(t: String, onClick: () -> Unit) {
-                  bar.addView(Button(this).apply {
-                      text = t
-                      textSize = 11f
-                      setOnClickListener { onClick() }
-                  }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-              }
-
-              private fun buildBar() {
-                  bar.removeAllViews()
-                  if (clip.isNotEmpty()) {
-                      val verb = if (clipMove) "переносим" else "копируем"
-                      if (stack.isEmpty()) {
-                          addBtn("Открой папку, куда $verb (${clip.size})") { }
-                      } else {
-                          addBtn("Вставить сюда (${clip.size})") { paste() }
-                      }
-                      addBtn("Отмена") {
-                          clip = emptyList()
-                          refresh()
-                      }
-                  } else if (stack.isNotEmpty()) {
-                      addBtn("Копировать") { take(false) }
-                      addBtn("Переместить") { take(true) }
-                      addBtn("Новая папка") { newFolder() }
-                  }
-                  if (stack.isNotEmpty()) {
-                      addBtn("Мои папки") {
-                          selected.clear()
-                          stack.clear()
-                          refresh()
-                      }
-                  }
-              }
-
-              private fun toggle(f: DocumentFile) {
-                  val idx = list.firstVisiblePosition
-                  val ex = selected.firstOrNull { it.uri == f.uri }
-                  if (ex != null) selected.remove(ex) else selected.add(f)
-                  refresh()
-                  list.setSelection(idx)
               }
 
               // -------------------------------------------------------------------- roots
@@ -1025,19 +1128,20 @@ jobs:
                   }
                   if (!rootUris.contains(uri)) rootUris.add(uri)
                   saveRoots()
-                  refresh()
+                  refreshBoth()
               }
 
-              private fun openRoot(u: Uri) {
+              private fun openRoot(p: Pane, u: Uri) {
                   val d = DocumentFile.fromTreeUri(this, u)
                   if (d == null) {
                       toast("Не удалось открыть папку")
                       return
                   }
-                  selected.clear()
-                  stack.clear()
-                  stack.add(d)
-                  refresh()
+                  p.selected.clear()
+                  p.stack.clear()
+                  p.stack.add(d)
+                  p.refresh()
+                  if (p.items.isEmpty()) toast("Папка пуста или нет доступа")
               }
 
               private fun confirmRemoveRoot(pos: Int) {
@@ -1046,7 +1150,7 @@ jobs:
                       .setPositiveButton("Убрать") { _, _ ->
                           rootUris.removeAt(pos)
                           saveRoots()
-                          refresh()
+                          refreshBoth()
                       }
                       .setNegativeButton("Отмена", null)
                       .show()
@@ -1054,20 +1158,12 @@ jobs:
 
               // ------------------------------------------------------------------ actions
 
-              private fun take(move: Boolean) {
-                  if (selected.isEmpty()) {
-                      toast("Сначала выбери файлы")
+              private fun newFolder(p: Pane) {
+                  val cur = p.stack.lastOrNull()
+                  if (cur == null) {
+                      toast("Сначала открой папку")
                       return
                   }
-                  clip = ArrayList(selected)
-                  clipMove = move
-                  selected.clear()
-                  toast("Теперь открой нужную папку и нажми «Вставить сюда»")
-                  refresh()
-              }
-
-              private fun newFolder() {
-                  val cur = stack.lastOrNull() ?: return
                   val et = EditText(this)
                   AlertDialog.Builder(this)
                       .setTitle("Новая папка")
@@ -1076,39 +1172,76 @@ jobs:
                           val n = et.text.toString().trim()
                           if (n.isNotEmpty()) {
                               if (cur.createDirectory(n) == null) toast("Не удалось создать папку")
-                              refresh()
+                              refreshBoth()
                           }
                       }
                       .setNegativeButton("Отмена", null)
                       .show()
               }
 
-              private fun paste() {
-                  val dst = stack.lastOrNull() ?: return
+              private fun sendSelected(from: Pane, to: Pane) {
+                  val dir = to.stack.lastOrNull()
+                  if (dir == null) {
+                      toast("Сначала открой папку в другой части экрана")
+                      return
+                  }
+                  if (from.selected.isEmpty()) {
+                      toast("Сначала отметь файлы нажатием")
+                      return
+                  }
+                  transfer(ArrayList(from.selected), dir)
+              }
+
+              private fun handleDrop(target: Pane, pos: Int) {
+                  setActive(target)
+                  if (dragItems.isEmpty() || busy) return
+                  val dir: DocumentFile? =
+                      if (pos in target.items.indices && target.items[pos].isDirectory) target.items[pos]
+                      else target.stack.lastOrNull()
+                  if (dir == null) {
+                      toast("Сначала открой папку в этой части экрана")
+                      return
+                  }
+                  val files = dragItems
+                  dragItems = emptyList()
+                  transfer(files, dir)
+              }
+
+              private fun transfer(all: List<DocumentFile>, dst: DocumentFile) {
                   if (busy) return
-                  for (f in clip) {
-                      if (f.isDirectory && dst.uri.toString().startsWith(f.uri.toString())) {
-                          toast("Нельзя вставить папку саму в себя")
+                  for (f in all) {
+                      if (f.isDirectory && (dst.uri == f.uri || dst.uri.toString().startsWith(f.uri.toString()))) {
+                          toast("Нельзя перенести папку саму в себя")
                           return
                       }
                   }
-                  val conflicts = clip.any { dst.findFile(it.name ?: "") != null }
+                  val files = all.filter { f ->
+                      val ex = dst.findFile(f.name ?: "")
+                      ex == null || ex.uri != f.uri
+                  }
+                  if (files.isEmpty()) {
+                      toast("Файл уже лежит в этой папке")
+                      return
+                  }
+                  val conflicts = files.any { dst.findFile(it.name ?: "") != null }
                   if (conflicts) {
                       AlertDialog.Builder(this)
                           .setMessage("Файлы с такими именами уже есть. Заменить их?")
-                          .setPositiveButton("Заменить") { _, _ -> doPaste(dst) }
+                          .setPositiveButton("Заменить") { _, _ -> doTransfer(files, dst) }
                           .setNegativeButton("Отмена", null)
                           .show()
                   } else {
-                      doPaste(dst)
+                      doTransfer(files, dst)
                   }
               }
 
-              private fun doPaste(dst: DocumentFile) {
+              private fun doTransfer(files: List<DocumentFile>, dst: DocumentFile) {
                   busy = true
-                  val files = clip
-                  val move = clipMove
-                  val dlg = AlertDialog.Builder(this).setMessage("Идёт перенос…").setCancelable(false).show()
+                  val move = moveMode
+                  val dlg = AlertDialog.Builder(this)
+                      .setMessage(if (move) "Идёт перенос…" else "Идёт копирование…")
+                      .setCancelable(false)
+                      .show()
                   Thread {
                       var ok = 0
                       var fail = 0
@@ -1124,9 +1257,10 @@ jobs:
                       runOnUiThread {
                           dlg.dismiss()
                           busy = false
-                          clip = emptyList()
+                          top.selected.clear()
+                          bottom.selected.clear()
                           toast("Готово: $ok, ошибок: $fail")
-                          refresh()
+                          refreshBoth()
                       }
                   }.start()
               }
@@ -1156,22 +1290,8 @@ jobs:
 
               @Deprecated("Deprecated in Java")
               override fun onBackPressed() {
-                  when {
-                      stack.size > 1 -> {
-                          stack.removeAt(stack.size - 1)
-                          selected.clear()
-                          refresh()
-                      }
-                      stack.size == 1 -> {
-                          stack.clear()
-                          selected.clear()
-                          refresh()
-                      }
-                      else -> super.onBackPressed()
-                  }
+                  if (!active.up()) super.onBackPressed()
               }
-
-              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
           }
           EOF
           cat > app/src/main/java/com/example/crosshair/MainActivity.kt <<'EOF'
