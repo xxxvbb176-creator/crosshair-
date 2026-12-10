@@ -1276,7 +1276,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: CrosshairOverlay/app/build/outputs/apk/debug/app-debug.apk
+          
 
               private fun wlp(w: Int, h: Int, flags: Int) = WindowManager.LayoutParams(
                   w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT
