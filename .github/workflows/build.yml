@@ -17,7 +17,6 @@ jobs:
           dependencyResolutionManagement {
               repositories { google(); mavenCentral() }
           }
-          rootProject.name = "CrosshairOverlay"
           include(":app")
           EOF
           cat > build.gradle.kts <<'EOF'
@@ -26,27 +25,20 @@ jobs:
               id("org.jetbrains.kotlin.android") version "1.9.24" apply false
           }
           EOF
-          cat > gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx2g
-          android.nonTransitiveRClass=true
-          android.useAndroidX=true
-          EOF
           cat > app/build.gradle.kts <<'EOF'
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
           }
-
           android {
               namespace = "com.example.crosshair"
               compileSdk = 34
-
               defaultConfig {
                   applicationId = "com.example.crosshair"
-                  minSdk = 24
+                  minSdk = 26
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 3
+                  versionName = "2.0"
               }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
@@ -54,154 +46,213 @@ jobs:
               }
               kotlinOptions { jvmTarget = "17" }
           }
-          
-          dependencies {
-              implementation("androidx.documentfile:documentfile:1.0.1")
-          }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
-          <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
-              <queries>
-                  <package android:name="com.sandboxol.blockymods" />
-              </queries>
-
-              <application
-                  android:label="Crosshair"
+              <queries><package android:name="com.sandboxol.blockymods" /></queries>
+              <application android:label="Crosshair"
                   android:icon="@android:drawable/ic_menu_compass"
                   android:theme="@android:style/Theme.Material.Light">
-
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true">
+                  <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
-
-                  <activity
-                      android:name=".MoverActivity"
-                      android:configChanges="orientation|screenSize|keyboardHidden"
-                      android:exported="false" />
-
-                  <receiver
-                      android:name=".BootReceiver"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.BOOT_COMPLETED" />
-                      </intent-filter>
+                  <receiver android:name=".BootReceiver" android:exported="true">
+                      <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
                   </receiver>
-
-                  <service
-                      android:name=".CrosshairService"
-                      android:exported="false"
+                  <service android:name=".CrosshairService" android:exported="false"
                       android:foregroundServiceType="specialUse">
-                      <property
-                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                           android:value="screen_crosshair_overlay" />
                   </service>
               </application>
           </manifest>
           EOF
+          cat > app/src/main/java/com/example/crosshair/MainActivity.kt <<'EOF'
+          package com.example.crosshair
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.*
+
+          class MainActivity : Activity() {
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val prefs = getSharedPreferences("cfg", MODE_PRIVATE)
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+                  box.setPadding(40, 40, 40, 40)
+                  val toggle = Switch(this)
+                  toggle.text = "Меню / Menu"
+                  toggle.isChecked = CrosshairService.running
+                  toggle.setOnCheckedChangeListener { _, on ->
+                      val service = Intent(this, CrosshairService::class.java)
+                      if (!on) {
+                          stopService(service)
+                      } else if (Settings.canDrawOverlays(this)) {
+                          if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+                          startForegroundService(service)
+                      } else {
+                          toggle.isChecked = false
+                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                      }
+                  }
+                  box.addView(toggle)
+                  val note = EditText(this)
+                  note.hint = "Заметка / Note"
+                  note.setText(prefs.getString("note", ""))
+                  box.addView(note)
+                  note.addTextChangedListener(object : android.text.TextWatcher {
+                      override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                      override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                      override fun afterTextChanged(s: android.text.Editable?) {
+                          prefs.edit().putString("note", s.toString()).apply()
+                      }
+                  })
+                  setContentView(box)
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/crosshair/BootReceiver.kt <<'EOF'
+          package com.example.crosshair
+
+          import android.content.*
+          import android.provider.Settings
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent) {
+                  val on = context.getSharedPreferences("cfg", Context.MODE_PRIVATE).getBoolean("autostart", false)
+                  if (intent.action == Intent.ACTION_BOOT_COMPLETED && on && Settings.canDrawOverlays(context)) {
+                      context.startForegroundService(Intent(context, CrosshairService::class.java))
+                  }
+              }
+          }
+          EOF
           cat > app/src/main/java/com/example/crosshair/CrosshairService.kt <<'EOF'
           package com.example.crosshair
 
-          import android.app.Notification
-          import android.app.NotificationChannel
-          import android.app.NotificationManager
-          import android.app.Service
-          import android.content.Context
-          import android.content.Intent
-          import android.content.IntentFilter
-          import android.content.SharedPreferences
+          import android.app.*
+          import android.content.*
           import android.content.pm.ServiceInfo
-          import android.graphics.Color
-          import android.graphics.PixelFormat
-          import android.graphics.Typeface
-          import android.graphics.drawable.GradientDrawable
-          import android.net.Uri
-          import android.os.BatteryManager
-          import android.os.Build
-          import android.os.Handler
-          import android.os.IBinder
-          import android.os.Looper
-          import android.os.SystemClock
-          import android.view.ContextThemeWrapper
-          import android.view.Gravity
-          import android.view.MotionEvent
-          import android.view.View
-          import android.view.ViewGroup
-          import android.view.WindowManager
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.ScrollView
-          import android.widget.SeekBar
-          import android.widget.Switch
-          import android.widget.TextView
-          import android.widget.Toast
-          import java.text.SimpleDateFormat
-          import java.util.Date
-          import java.util.Locale
+          import android.graphics.*
+          import android.os.*
+          import android.view.*
+          import android.widget.*
           import kotlin.math.abs
 
           class CrosshairService : Service() {
-
-              companion object {
-                  @Volatile
-                  var running = false
-                  private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
-                  private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-                  private const val GAME_PACKAGE = "com.sandboxol.blockymods"
-              }
-
-              private class Theme(val panel: Int, val accent: Int)
-
-              private val themeNames = listOf("Красная", "Синяя", "Зелёная")
-              private val themes = listOf(
-                  Theme(Color.argb(236, 24, 14, 16), Color.rgb(230, 40, 50)),
-                  Theme(Color.argb(236, 12, 18, 30), Color.rgb(40, 130, 240)),
-                  Theme(Color.argb(236, 12, 24, 17), Color.rgb(30, 200, 110))
-              )
-              private val shapeNames = listOf("Точка", "Крест", "Круг", "Крест+")
-              private val colors = listOf(Color.RED, Color.GREEN, Color.WHITE, Color.CYAN, Color.YELLOW, Color.MAGENTA)
-              private val tabNames = listOf("Прицел", "Вид", "Утилиты", "Файлы")
-              private val defs = mapOf(
-                  "shape" to 0, "size" to 14, "thick" to 2, "calpha" to 100,
-                  "offx" to 0, "offy" to 0, "color" to Color.RED
-              )
-
+              companion object { var running = false }
               private lateinit var wm: WindowManager
-              private lateinit var prefs: SharedPreferences
-              private lateinit var ctx: Context
+              private lateinit var p: SharedPreferences
+              private lateinit var c: Context
+              private lateinit var cross: View
+              private lateinit var stats: TextView
+              private lateinit var root: LinearLayout
+              private lateinit var panel: LinearLayout
+              private lateinit var lp: WindowManager.LayoutParams
               private val handler = Handler(Looper.getMainLooper())
-
-              private var cross: CrosshairView? = null
-              private var crossLp: WindowManager.LayoutParams? = null
-              private var stats: TextView? = null
-              private var root: LinearLayout? = null
-              private var rootLp: WindowManager.LayoutParams? = null
-              private var bubble: TextView? = null
-              private val bubbleBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
-              private val panelBg = GradientDrawable().apply { cornerRadius = 40f }
-              private var panel: LinearLayout? = null
-              private var tabsRow: LinearLayout? = null
-              private var content: LinearLayout? = null
-              private var scroll: ScrollView? = null
-
+              private val pings = ArrayList<Int>()
+              private var pinging = false
               private var tab = 0
+              private lateinit var plus: TextView
               private var ghost = false
               private var lastTap = 0L
-              private var swRunning = false
-              private var swStart = 0L
-              private var swElapsed = 0L
+              private var timerOn = false
+              private var timerStart = 0L
+              private var timerSaved = 0L
+              private val keys = mapOf("shape" to 0, "size" to 14, "thick" to 2, "alpha" to 100, "x" to 0, "y" to 0, "color" to Color.RED)
+              private var clicks = 0
+              private var counting = false
+
+              private fun t(ru: String, en: String) = if (p.getBoolean("en", false)) en else ru
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun get(k: String, d: Int) = p.getInt(k, d)
+
+              override fun onBind(i: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  foreground()
+                  p = getSharedPreferences("cfg", MODE_PRIVATE)
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  c = ContextThemeWrapper(this, android.R.style.Theme_Material)
+                  createCross()
+                  createStats()
+                  createMenu()
+                  handler.post(tick)
+                  running = true
+              }
+
+              override fun onDestroy() {
+                  running = false
+                  handler.removeCallbacksAndMessages(null)
+                  wm.removeView(cross)
+                  wm.removeView(stats)
+                  wm.removeView(root)
+                  super.onDestroy()
+              }
+
+              private fun window(w: Int, h: Int, extra: Int) = WindowManager.LayoutParams(
+                  w, h, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or extra,
+                  PixelFormat.TRANSLUCENT
+              )
+
+              private fun createCross() {
+                  val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                  cross = object : View(this) {
+                      override fun onDraw(cv: Canvas) {
+                          if (!p.getBoolean("on", false)) return
+                          val x = width / 2f + dp(get("x", 0))
+                          val y = height / 2f + dp(get("y", 0))
+                          val r = dp(get("size", 14)) / 2f
+                          val shape = get("shape", 0)
+                          paint.color = get("color", Color.RED)
+                          paint.alpha = get("alpha", 100) * 255 / 100
+                          paint.strokeWidth = dp(get("thick", 2)).toFloat()
+                          paint.style = if (shape == 0) Paint.Style.FILL else Paint.Style.STROKE
+                          if (shape == 1) {
+                              cv.drawLine(x - r, y, x + r, y, paint)
+                              cv.drawLine(x, y - r, x, y + r, paint)
+                          } else if (shape == 3) {
+                              val g = r * 0.35f
+                              cv.drawLine(x - r, y, x - g, y, paint)
+                              cv.drawLine(x + g, y, x + r, y, paint)
+                              cv.drawLine(x, y - r, x, y - g, paint)
+                              cv.drawLine(x, y + g, x, y + r, paint)
+                          } else {
+                              cv.drawCircle(x, y, r, paint)
+                          }
+                      }
+                  }
+                  val w = window(dp(260), dp(260), WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                  wm.addView(cross, w)
+              }
+
+              private fun createStats() {
+                  stats = TextView(c)
+                  stats.setTextColor(Color.WHITE)
+                  stats.setBackgroundColor(Color.argb(150, 0, 0, 0))
+                  stats.visibility = View.GONE
+                  val w = window(-2, -2, WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                  w.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                  wm.addView(stats, w)
+              }
+
+              private fun timerMs() = timerSaved + if (timerOn) SystemClock.elapsedRealtime() - timerStart else 0L
 
               private val tick = object : Runnable {
                   override fun run() {
@@ -210,1196 +261,304 @@ jobs:
                   }
               }
 
-              override fun onBind(intent: Intent?): IBinder? = null
-
-              override fun onCreate() {
-                  super.onCreate()
-                  prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
-                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
-                  ctx = ContextThemeWrapper(this, android.R.style.Theme_Material)
-                  startAsForeground()
-                  createCrosshair()
-                  createStats()
-                  createMenu()
-                  handler.post(tick)
-                  running = true
-              }
-
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
-
-              override fun onDestroy() {
-                  running = false
-                  handler.removeCallbacksAndMessages(null)
-                  cross?.let { try { wm.removeView(it) } catch (e: Exception) { } }
-                  stats?.let { try { wm.removeView(it) } catch (e: Exception) { } }
-                  root?.let { try { wm.removeView(it) } catch (e: Exception) { } }
-                  cross = null
-                  stats = null
-                  root = null
-                  super.onDestroy()
-              }
-
-              // ---------------------------------------------------------------- helpers
-
-              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-              private fun gi(k: String): Int = prefs.getInt(k, defs[k] ?: 0)
-              private fun th(): Theme = themes[prefs.getInt("theme", 0).coerceIn(0, themes.size - 1)]
-              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-
-              private val flagNf: Int = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-              private val flagNt: Int = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-              private val flagLis: Int = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-              private val flagLnl: Int = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-
-              private fun wlp(w: Int, h: Int, flags: Int): WindowManager.LayoutParams {
-                  val params = WindowManager.LayoutParams()
-                  params.width = w
-                  params.height = h
-                  params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                  params.flags = flags
-                  params.format = PixelFormat.TRANSLUCENT
-                  return params
-              }
-
-              // --------------------------------------------------------------- crosshair
-
-              private fun createCrosshair() {
-                  val v = CrosshairView(this)
-                  val lp = wlp(dp(140), dp(140), flagNf or flagNt or flagLis or flagLnl)
-                  lp.gravity = Gravity.CENTER
-                  cross = v
-                  crossLp = lp
-                  wm.addView(v, lp)
-                  applyCross()
-              }
-
-              private fun applyCross() {
-                  val v = cross ?: return
-                  val lp = crossLp ?: return
-                  v.shape = gi("shape")
-                  v.sizePx = dp(gi("size")).toFloat()
-                  v.thickPx = dp(gi("thick")).toFloat()
-                  val a = gi("calpha") * 255 / 100
-                  v.color = (gi("color") and 0x00FFFFFF) or (a shl 24)
-                  lp.x = dp(gi("offx"))
-                  lp.y = dp(gi("offy"))
-                  wm.updateViewLayout(v, lp)
-                  v.visibility = if (prefs.getBoolean("xon", false)) View.VISIBLE else View.GONE
-                  v.invalidate()
-              }
-
-              // ------------------------------------------------------------ stats / note
-
-              private fun createStats() {
-                  val t = TextView(ctx).apply {
-                      setTextColor(Color.WHITE)
-                      textSize = 12f
-                      setPadding(dp(8), dp(4), dp(8), dp(4))
-                      background = GradientDrawable().apply {
-                          setColor(Color.argb(150, 0, 0, 0))
-                          cornerRadius = dp(8).toFloat()
-                      }
-                      visibility = View.GONE
-                  }
-                  stats = t
-                  val lp = wlp(WRAP, WRAP, flagNf or flagNt or flagLis)
-                  lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                  lp.y = dp(6)
-                  wm.addView(t, lp)
-              }
-
-              private fun swMs(): Long =
-                  if (swRunning) swElapsed + (SystemClock.elapsedRealtime() - swStart) else swElapsed
-
               private fun updateStats() {
-                  val t = stats ?: return
                   val lines = ArrayList<String>()
-                  if (prefs.getBoolean("stats", false)) {
-                      val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                      val lvl = b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-                      val scale = b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-                      val pct = if (lvl >= 0 && scale > 0) lvl * 100 / scale else -1
-                      val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                      lines.add(if (pct >= 0) "$time  |  Батарея $pct%" else time)
+                  if (p.getBoolean("clock", false)) {
+                      val bat = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                      val level = bat?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
+                      val scale = bat?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                      val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+                      lines.add("$time  |  " + t("Батарея", "Battery") + " ${level * 100 / scale}%")
                   }
-                  val ms = swMs()
-                  if (swRunning || ms > 0) {
-                      val s = ms / 1000
-                      lines.add(String.format(Locale.US, "Таймер %02d:%02d", s / 60, s % 60))
+                  val sec = timerMs() / 1000
+                  if (timerOn || sec > 0) lines.add(t("Таймер", "Timer") + " ${sec / 60}:${(sec % 60).toString().padStart(2, '0')}")
+                  val note = p.getString("note", "") ?: ""
+                  if (p.getBoolean("shownote", false) && note.isNotBlank()) lines.add(note)
+                  if (p.getBoolean("net", false)) {
+                      ping()
+                      lines.add(info())
                   }
-                  if (prefs.getBoolean("shownote", false)) {
-                      val n = (prefs.getString("note", "") ?: "").trim()
-                      if (n.isNotEmpty()) lines.add(n)
-                  }
-                  if (lines.isEmpty()) {
-                      t.visibility = View.GONE
-                  } else {
-                      t.text = lines.joinToString("\n")
-                      t.visibility = View.VISIBLE
-                  }
+                  stats.text = lines.joinToString("\n")
+                  stats.visibility = if (lines.isEmpty()) View.GONE else View.VISIBLE
               }
 
-              // -------------------------------------------------------------------- menu
+              private fun accent() = listOf(Color.rgb(230, 40, 50), Color.rgb(40, 130, 240), Color.rgb(30, 180, 100))[get("theme", 0)]
+
+              private fun applyPlus() {
+                  val size = dp(get("bsize", 46))
+                  plus.layoutParams = LinearLayout.LayoutParams(size, size)
+                  plus.alpha = if (ghost) 0.15f else get("balpha", 100) / 100f
+                  plus.setBackgroundColor(accent())
+              }
+
+              private fun ping() {
+                  if (pinging) return
+                  pinging = true
+                  Thread {
+                      val ms = try {
+                          java.net.Socket().use {
+                              val s = System.nanoTime()
+                              it.connect(java.net.InetSocketAddress("1.1.1.1", 443), 1500)
+                              ((System.nanoTime() - s) / 1000000).toInt()
+                          }
+                      } catch (e: Exception) { -1 }
+                      handler.post {
+                          pings.add(ms)
+                          if (pings.size > 20) pings.removeAt(0)
+                          pinging = false
+                      }
+                  }.start()
+              }
+
+              private fun info(): String {
+                  val ok = pings.filter { it >= 0 }
+                  val avg = if (ok.isEmpty()) 0 else ok.sum() / ok.size
+                  val jit = if (ok.size < 2) 0 else ok.zipWithNext { a, b -> abs(a - b) }.sum() / (ok.size - 1)
+                  val loss = if (pings.isEmpty()) 0 else (pings.size - ok.size) * 100 / pings.size
+                  val m = ActivityManager.MemoryInfo()
+                  (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(m)
+                  val bat = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                  val temp = (bat?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10
+                  val free = m.availMem / 1048576
+                  val line = if (ok.isEmpty()) t("Пинг: нет данных", "Ping: no data")
+                      else t("Пинг $avg мс, скачки $jit, потери $loss%", "Ping $avg ms, jitter $jit, loss $loss%")
+                  return line + "\n" + t("ОЗУ $free МБ, $temp°C", "RAM $free MB, $temp°C")
+              }
 
               private fun createMenu() {
-                  val b = TextView(ctx).apply {
-                      text = "+"
-                      gravity = Gravity.CENTER
-                      setTextColor(Color.WHITE)
-                  }
-                  bubble = b
-                  b.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-
-                  val p = LinearLayout(ctx).apply {
-                      orientation = LinearLayout.VERTICAL
-                      visibility = View.GONE
-                      setPadding(dp(10), dp(8), dp(10), dp(10))
-                      background = panelBg
-                  }
-                  panel = p
-
-                  val tabs = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                  tabsRow = tabs
-                  p.addView(tabs)
-
-                  val c = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-                  content = c
-                  val sv = ScrollView(ctx)
-                  sv.addView(c)
-                  scroll = sv
-                  p.addView(sv, LinearLayout.LayoutParams(MATCH, dp(300)))
-
-                  p.addView(Button(ctx).apply {
-                      text = "Закрыть меню"
-                      setOnClickListener { stopSelf() }
-                  }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
-
-                  val r = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-                  r.addView(b)
-                  r.addView(p, LinearLayout.LayoutParams(dp(290), WRAP).apply { topMargin = dp(6) })
-                  root = r
-
-                  val lp = wlp(WRAP, WRAP, flagNf or flagLis)
+                  root = LinearLayout(c)
+                  root.orientation = LinearLayout.VERTICAL
+                  plus = TextView(c)
+                  plus.text = "+"
+                  plus.textSize = 26f
+                  plus.gravity = Gravity.CENTER
+                  plus.setTextColor(Color.WHITE)
+                  plus.setBackgroundColor(Color.argb(220, 200, 30, 40))
+                  root.addView(plus, LinearLayout.LayoutParams(dp(46), dp(46)))
+                  panel = LinearLayout(c)
+                  panel.orientation = LinearLayout.VERTICAL
+                  panel.setPadding(dp(10), dp(10), dp(10), dp(10))
+                  panel.setBackgroundColor(Color.argb(236, 24, 14, 16))
+                  val scroll = ScrollView(c)
+                  scroll.addView(panel)
+                  scroll.visibility = View.GONE
+                  root.addView(scroll, LinearLayout.LayoutParams(dp(290), dp(320)))
+                  lp = window(-2, -2, 0)
                   lp.gravity = Gravity.TOP or Gravity.START
-                  lp.x = prefs.getInt("bx", dp(16))
-                  lp.y = prefs.getInt("by", dp(120))
-                  rootLp = lp
-
-                  var startX = 0
-                  var startY = 0
-                  var touchX = 0f
-                  var touchY = 0f
+                  lp.x = get("bx", 0)
+                  lp.y = get("by", dp(40))
+                  var sx = 0f
+                  var sy = 0f
                   var moved = false
-                  b.setOnTouchListener { _, e ->
-                      when (e.action) {
-                          MotionEvent.ACTION_DOWN -> {
-                              startX = lp.x
-                              startY = lp.y
-                              touchX = e.rawX
-                              touchY = e.rawY
-                              moved = false
-                              true
+                  plus.setOnTouchListener { _, e ->
+                      if (e.action == MotionEvent.ACTION_DOWN) {
+                          sx = e.rawX - lp.x
+                          sy = e.rawY - lp.y
+                          moved = false
+                      } else if (e.action == MotionEvent.ACTION_MOVE) {
+                          val nx = (e.rawX - sx).toInt()
+                          val ny = (e.rawY - sy).toInt()
+                          if (moved || abs(nx - lp.x) > dp(6) || abs(ny - lp.y) > dp(6)) {
+                              moved = true
+                              lp.x = nx
+                              lp.y = ny
+                              wm.updateViewLayout(root, lp)
                           }
-                          MotionEvent.ACTION_MOVE -> {
-                              val dx = (e.rawX - touchX).toInt()
-                              val dy = (e.rawY - touchY).toInt()
-                              if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
-                              if (moved) {
-                                  lp.x = startX + dx
-                                  lp.y = startY + dy
-                                  wm.updateViewLayout(r, lp)
-                              }
-                              true
+                      } else if (e.action == MotionEvent.ACTION_UP && moved) {
+                          p.edit().putInt("bx", lp.x).putInt("by", lp.y).apply()
+                      } else if (e.action == MotionEvent.ACTION_UP) {
+                          val now = SystemClock.elapsedRealtime()
+                          if (now - lastTap < 350) {
+                              ghost = !ghost
+                              scroll.visibility = View.GONE
+                              applyPlus()
+                              lastTap = 0L
+                          } else {
+                              lastTap = now
+                              scroll.visibility = if (scroll.visibility == View.GONE) View.VISIBLE else View.GONE
                           }
-                          MotionEvent.ACTION_UP -> {
-                              if (moved) {
-                                  prefs.edit().putInt("bx", lp.x).putInt("by", lp.y).apply()
-                              } else {
-                                  onBubbleTap()
-                              }
-                              true
-                          }
-                          else -> false
                       }
+                      true
                   }
-
-                  wm.addView(r, lp)
-                  applyTheme()
-                  showTab(false)
+                  wm.addView(root, lp)
+                  render()
               }
 
-              private fun onBubbleTap() {
-                  val now = SystemClock.elapsedRealtime()
-                  if (now - lastTap < 350) {
-                      lastTap = 0
-                      ghost = !ghost
-                      panel?.visibility = View.GONE
-                      applyBubble()
+              private fun render() {
+                  panel.removeAllViews()
+                  applyPlus()
+                  panel.setBackgroundColor(listOf(Color.rgb(24, 14, 16), Color.rgb(12, 18, 30), Color.rgb(12, 24, 17))[get("theme", 0)])
+                  chips(listOf(t("Прицел", "Aim"), t("Вид", "Style"), t("Утилиты", "Tools"), t("Игра", "Game")), tab) { tab = it }
+                  if (tab == 0) {
+                      switch(t("Включить прицел", "Show crosshair"), "on")
+                      chips(listOf(t("Точка", "Dot"), t("Крест", "Cross"), t("Круг", "Circle"), t("Крест+", "Cross+")), get("shape", 0)) { save("shape", it) }
+                      slider(t("Размер", "Size"), "size", 2, 60, 14)
+                      slider(t("Толщина", "Thickness"), "thick", 1, 8, 2)
+                      slider(t("Прозрачность, %", "Opacity, %"), "alpha", 10, 100, 100)
+                      slider(t("Смещение X", "Offset X"), "x", -100, 100, 0)
+                      slider(t("Смещение Y", "Offset Y"), "y", -100, 100, 0)
+                      val colors = listOf(Color.RED, Color.GREEN, Color.WHITE, Color.CYAN, Color.YELLOW, Color.MAGENTA)
+                      val names = listOf(t("Красн", "Red"), t("Зелён", "Green"), t("Белый", "White"), t("Голуб", "Cyan"), t("Жёлт", "Yellow"), t("Фиол", "Purple"))
+                      chips(names, colors.indexOf(get("color", Color.RED))) { save("color", colors[it]) }
+                      for (n in 1..2) {
+                          button(t("Сохранить пресет $n", "Save preset $n")) {
+                              val e = p.edit()
+                              keys.forEach { (k, d) -> e.putInt("p$n$k", get(k, d)) }
+                              e.apply()
+                          }
+                          button(t("Загрузить пресет $n", "Load preset $n")) {
+                              if (p.contains("p${n}size")) {
+                                  val e = p.edit()
+                                  keys.forEach { (k, d) -> e.putInt(k, get("p$n$k", d)) }
+                                  e.apply()
+                                  cross.invalidate()
+                                  render()
+                              }
+                          }
+                      }
+                  } else if (tab == 1) {
+                      chips(listOf(t("Красная", "Red"), t("Синяя", "Blue"), t("Зелёная", "Green")), get("theme", 0)) { save("theme", it) }
+                      slider(t("Размер кнопки +", "+ button size"), "bsize", 36, 80, 46)
+                      slider(t("Прозрачность кнопки, %", "Button opacity, %"), "balpha", 20, 100, 100)
+                      switch(t("Запуск при включении телефона", "Start on boot"), "autostart")
+                      chips(listOf("Русский", "English"), if (p.getBoolean("en", false)) 1 else 0) {
+                          p.edit().putBoolean("en", it == 1).apply()
+                      }
+                  } else if (tab == 2) {
+                      switch(t("Время и батарея", "Time and battery"), "clock")
+                      switch(t("Показывать заметку", "Show note"), "shownote")
+                      button(if (timerOn) t("Стоп таймер", "Stop timer") else t("Старт таймер", "Start timer")) {
+                          if (timerOn) timerSaved = timerMs() else timerStart = SystemClock.elapsedRealtime()
+                          timerOn = !timerOn
+                          updateStats()
+                          render()
+                      }
+                      button(t("Системный проводник", "System file manager")) { openFiles() }
+                      button(t("Сбросить таймер", "Reset timer")) {
+                          timerOn = false
+                          timerSaved = 0L
+                          updateStats()
+                          render()
+                      }
                   } else {
-                      lastTap = now
-                      val p = panel ?: return
-                      p.visibility = if (p.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                      button(t("Запустить Blockman Go", "Launch Blockman Go")) {
+                          val i = packageManager.getLaunchIntentForPackage("com.sandboxol.blockymods")
+                          if (i == null) Toast.makeText(this, t("Игра не найдена", "Game not found"), Toast.LENGTH_SHORT).show()
+                          else startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      }
+                      switch(t("Пинг, память, температура", "Ping, RAM, temperature"), "net")
+                      cps()
                   }
+                  button(t("Закрыть меню", "Close menu")) { stopSelf() }
               }
 
-              private fun applyBubble() {
-                  val b = bubble ?: return
-                  val size = dp(prefs.getInt("bsize", 48))
-                  b.layoutParams = LinearLayout.LayoutParams(size, size)
-                  b.textSize = prefs.getInt("bsize", 48) * 0.5f
-                  b.alpha = if (ghost) 0.15f else prefs.getInt("balpha", 100) / 100f
-                  bubbleBg.setColor(Color.argb(220, 28, 28, 28))
-                  bubbleBg.setStroke(dp(2), th().accent)
-                  b.background = bubbleBg
-                  val r = root
-                  val lp = rootLp
-                  if (r != null && lp != null) wm.updateViewLayout(r, lp)
+              private fun save(k: String, v: Int) {
+                  p.edit().putInt(k, v).apply()
+                  cross.invalidate()
+                  applyPlus()
               }
 
-              private fun applyTheme() {
-                  panelBg.setColor(th().panel)
-                  panelBg.cornerRadius = dp(14).toFloat()
-                  applyBubble()
-                  buildTabs()
+              private fun button(s: String, f: () -> Unit) {
+                  val b = Button(c)
+                  b.text = s
+                  b.setOnClickListener { f() }
+                  panel.addView(b)
               }
 
-              private fun buildTabs() {
-                  val row = tabsRow ?: return
-                  row.removeAllViews()
-                  tabNames.forEachIndexed { i, n ->
-                      row.addView(TextView(ctx).apply {
-                          text = n
-                          gravity = Gravity.CENTER
-                          textSize = 13f
-                          setPadding(0, dp(8), 0, dp(8))
-                          setTextColor(if (i == tab) th().accent else Color.LTGRAY)
-                          if (i == tab) setTypeface(typeface, Typeface.BOLD)
-                          setOnClickListener {
-                              tab = i
-                              buildTabs()
-                              showTab(false)
-                          }
-                      }, LinearLayout.LayoutParams(0, WRAP, 1f))
+              private fun switch(s: String, key: String) {
+                  val w = Switch(c)
+                  w.text = s
+                  w.isChecked = p.getBoolean(key, false)
+                  w.setOnCheckedChangeListener { _, on ->
+                      p.edit().putBoolean(key, on).apply()
+                      cross.invalidate()
+                      updateStats()
                   }
+                  panel.addView(w)
               }
 
-              // --------------------------------------------------------------- tab pages
-
-              private fun showTab(keepScroll: Boolean = true) {
-                  val c = content ?: return
-                  val y = if (keepScroll) (scroll?.scrollY ?: 0) else 0
-                  c.removeAllViews()
-                  when (tab) {
-                      0 -> {
-                          sw("Включить прицел", "xon", false) { applyCross() }
-                          lbl("Форма")
-                          chips(shapeNames, gi("shape")) {
-                              prefs.edit().putInt("shape", it).apply()
-                              applyCross()
-                              showTab()
-                          }
-                          slider("Размер", "size", 2, 60, 14) { applyCross() }
-                          slider("Толщина", "thick", 1, 8, 2) { applyCross() }
-                          slider("Прозрачность, %", "calpha", 10, 100, 100) { applyCross() }
-                          slider("Смещение по X", "offx", -100, 100, 0) { applyCross() }
-                          slider("Смещение по Y", "offy", -100, 100, 0) { applyCross() }
-                          lbl("Цвет")
-                          colorRow()
-                          lbl("Пресеты")
-                          row2("Сохранить 1", { savePreset(1) }, "Загрузить 1", { loadPreset(1) })
-                          row2("Сохранить 2", { savePreset(2) }, "Загрузить 2", { loadPreset(2) })
+              private fun chips(names: List<String>, selected: Int, pick: (Int) -> Unit) {
+                  val row = LinearLayout(c)
+                  names.forEachIndexed { i, n ->
+                      val v = TextView(c)
+                      v.text = n
+                      v.gravity = Gravity.CENTER
+                      v.setPadding(0, dp(9), 0, dp(9))
+                      v.setTextColor(Color.WHITE)
+                      v.setBackgroundColor(if (i == selected) Color.rgb(230, 40, 50) else Color.DKGRAY)
+                      v.setOnClickListener {
+                          pick(i)
+                          render()
                       }
-                      1 -> {
-                          lbl("Тема")
-                          chips(themeNames, prefs.getInt("theme", 0)) {
-                              prefs.edit().putInt("theme", it).apply()
-                              applyTheme()
-                              showTab()
-                          }
-                          slider("Размер кнопки +", "bsize", 36, 80, 48) { applyBubble() }
-                          slider("Прозрачность кнопки, %", "balpha", 20, 100, 100) { applyBubble() }
-                          sw("Запускать при включении телефона", "autostart", false) { }
-                          hint("Двойное нажатие на «+» делает кнопку почти невидимой. Ещё одно двойное нажатие возвращает её.")
-                      }
-                      2 -> {
-                          sw("Время и батарея на экране", "stats", false) { updateStats() }
-                          sw("Показывать заметку", "shownote", false) { updateStats() }
-                          hint("Текст заметки меняется на главном экране приложения.")
-                          lbl("Таймер записи")
-                          btn(if (swRunning) "Стоп" else "Старт") {
-                              if (swRunning) {
-                                  swElapsed += SystemClock.elapsedRealtime() - swStart
-                                  swRunning = false
-                              } else {
-                                  swStart = SystemClock.elapsedRealtime()
-                                  swRunning = true
-                              }
-                              updateStats()
-                              showTab()
-                          }
-                          btn("Сбросить таймер") {
-                              swRunning = false
-                              swElapsed = 0
-                              updateStats()
-                              showTab()
-                          }
-                          lbl("Игра")
-                          btn("Запустить Blockman Go") { launchGame() }
-                      }
-                      else -> {
-                          btn("Перенос файлов") {
-                              startActivity(Intent(this, MoverActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                          }
-                          hint("Две панели на одном экране: открой папки сверху и снизу, зажми файл и перетащи в другую панель.")
-                          btn("Системный проводник") { openSystemFiles() }
-                          hint("Откроется системный файловый менеджер телефона.")
-                      }
+                      val l = LinearLayout.LayoutParams(0, -2, 1f)
+                      l.setMargins(0, dp(6), dp(3), 0)
+                      row.addView(v, l)
                   }
-                  scroll?.post { scroll?.scrollTo(0, y) }
+                  panel.addView(row)
               }
 
-              // ----------------------------------------------------------- ui components
-
-              private fun lbl(t: String) {
-                  content?.addView(TextView(ctx).apply {
-                      text = t
-                      setTextColor(Color.WHITE)
-                      setPadding(0, dp(10), 0, 0)
+              private fun slider(title: String, key: String, lo: Int, hi: Int, def: Int) {
+                  val label = TextView(c)
+                  label.text = "$title: ${get(key, def)}"
+                  val bar = SeekBar(c)
+                  bar.max = hi - lo
+                  bar.progress = get(key, def) - lo
+                  bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, v: Int, user: Boolean) {
+                          save(key, v + lo)
+                          label.text = "$title: ${v + lo}"
+                      }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
                   })
+                  panel.addView(label)
+                  panel.addView(bar)
               }
 
-              private fun hint(t: String) {
-                  content?.addView(TextView(ctx).apply {
-                      text = t
-                      textSize = 12f
-                      setTextColor(Color.LTGRAY)
-                      setPadding(0, dp(8), 0, 0)
-                  })
-              }
-
-              private fun sw(t: String, key: String, def: Boolean, onChange: () -> Unit) {
-                  content?.addView(Switch(ctx).apply {
-                      text = t
-                      setTextColor(Color.WHITE)
-                      setPadding(0, dp(6), 0, 0)
-                      isChecked = prefs.getBoolean(key, def)
-                      setOnCheckedChangeListener { _, on ->
-                          prefs.edit().putBoolean(key, on).apply()
-                          onChange()
+              private fun cps() {
+                  val b = Button(c)
+                  b.text = t("Тест CPS (5 секунд)", "CPS test (5 seconds)")
+                  b.setOnClickListener {
+                      if (!counting) {
+                          counting = true
+                          clicks = 0
+                          handler.postDelayed({
+                              counting = false
+                              b.text = "CPS: ${clicks / 5f}"
+                          }, 5000)
                       }
-                  })
-              }
-
-              private fun btn(t: String, onClick: () -> Unit) {
-                  content?.addView(Button(ctx).apply {
-                      text = t
-                      setOnClickListener { onClick() }
-                  }, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
-              }
-
-              private fun row2(a: String, fa: () -> Unit, b: String, fb: () -> Unit) {
-                  val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                  row.addView(Button(ctx).apply {
-                      text = a
-                      textSize = 12f
-                      setOnClickListener { fa() }
-                  }, LinearLayout.LayoutParams(0, WRAP, 1f))
-                  row.addView(Button(ctx).apply {
-                      text = b
-                      textSize = 12f
-                      setOnClickListener { fb() }
-                  }, LinearLayout.LayoutParams(0, WRAP, 1f))
-                  content?.addView(row)
-              }
-
-              private fun chips(opts: List<String>, sel: Int, onPick: (Int) -> Unit) {
-                  val row = LinearLayout(ctx).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      setPadding(0, dp(6), 0, 0)
+                      clicks++
+                      b.text = "$clicks"
                   }
-                  opts.forEachIndexed { i, o ->
-                      row.addView(TextView(ctx).apply {
-                          text = o
-                          textSize = 12f
-                          gravity = Gravity.CENTER
-                          setPadding(0, dp(8), 0, dp(8))
-                          setTextColor(Color.WHITE)
-                          background = GradientDrawable().apply {
-                              cornerRadius = dp(8).toFloat()
-                              setColor(if (i == sel) th().accent else Color.argb(90, 255, 255, 255))
-                          }
-                          setOnClickListener { onPick(i) }
-                      }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(4) })
+                  panel.addView(b, LinearLayout.LayoutParams(-1, dp(110)))
+              }
+
+              private fun openFiles() {
+                  val browse = Intent("android.provider.action.BROWSE").setData(
+                      android.net.Uri.parse("content://com.android.externalstorage.documents/root/primary"))
+                  val list = mutableListOf(browse)
+                  for (pkg in listOf("com.google.android.documentsui", "com.android.documentsui")) {
+                      list.add(Intent(Intent.ACTION_MAIN).setClassName(pkg, "com.android.documentsui.files.FilesActivity"))
                   }
-                  content?.addView(row)
-              }
-
-              private fun slider(title: String, key: String, min: Int, max: Int, def: Int, onChange: () -> Unit) {
-                  val cur = prefs.getInt(key, def)
-                  val tv = TextView(ctx).apply {
-                      text = "$title: $cur"
-                      setTextColor(Color.WHITE)
-                      setPadding(0, dp(10), 0, 0)
-                  }
-                  content?.addView(tv)
-                  content?.addView(SeekBar(ctx).apply {
-                      this.max = max - min
-                      progress = cur - min
-                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                          override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                              prefs.edit().putInt(key, p + min).apply()
-                              tv.text = "$title: ${p + min}"
-                              onChange()
-                          }
-                          override fun onStartTrackingTouch(s: SeekBar?) {}
-                          override fun onStopTrackingTouch(s: SeekBar?) {}
-                      })
-                  })
-              }
-
-              private fun colorRow() {
-                  val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                  val cur = gi("color")
-                  colors.forEach { col ->
-                      row.addView(View(ctx).apply {
-                          background = GradientDrawable().apply {
-                              shape = GradientDrawable.OVAL
-                              setColor(col)
-                              setStroke(dp(if (col == cur) 3 else 1), if (col == cur) Color.WHITE else Color.GRAY)
-                          }
-                          setOnClickListener {
-                              prefs.edit().putInt("color", col).apply()
-                              applyCross()
-                              showTab()
-                          }
-                      }, LinearLayout.LayoutParams(dp(32), dp(32)).apply {
-                          rightMargin = dp(8)
-                          topMargin = dp(6)
-                      })
-                  }
-                  content?.addView(row)
-              }
-
-              // ------------------------------------------------------------------ actions
-
-              private fun savePreset(n: Int) {
-                  val e = prefs.edit()
-                  defs.keys.forEach { k -> e.putInt("p${n}_$k", gi(k)) }
-                  e.apply()
-                  toast("Пресет $n сохранён")
-              }
-
-              private fun loadPreset(n: Int) {
-                  if (!prefs.contains("p${n}_shape")) {
-                      toast("Пресет $n пока пуст")
-                      return
-                  }
-                  val e = prefs.edit()
-                  defs.keys.forEach { k -> e.putInt(k, prefs.getInt("p${n}_$k", defs[k] ?: 0)) }
-                  e.apply()
-                  applyCross()
-                  showTab()
-              }
-
-              private fun launchGame() {
-                  val i = packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
-                  if (i == null) {
-                      toast("Blockman Go не найден")
-                  } else {
-                      startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                  }
-              }
-
-              private fun openSystemFiles() {
-                  val attempts = listOf(
-                      Intent("android.provider.action.BROWSE").setData(
-                          Uri.parse("content://com.android.externalstorage.documents/root/primary")
-                      ),
-                      Intent(Intent.ACTION_MAIN).setClassName(
-                          "com.google.android.documentsui", "com.android.documentsui.files.FilesActivity"
-                      ),
-                      Intent(Intent.ACTION_MAIN).setClassName(
-                          "com.android.documentsui", "com.android.documentsui.files.FilesActivity"
-                      )
-                  )
-                  for (i in attempts) {
+                  for (i in list) {
                       try {
                           startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                           return
                       } catch (e: Exception) {
                       }
                   }
-                  toast("Системный проводник не найден")
+                  Toast.makeText(this, t("Проводник не найден", "File manager not found"), Toast.LENGTH_SHORT).show()
               }
 
-              // --------------------------------------------------------------- foreground
-
-              private fun startAsForeground() {
-                  val channelId = "crosshair"
-                  val builder = if (Build.VERSION.SDK_INT >= 26) {
-                      val nm = getSystemService(NotificationManager::class.java)
-                      nm.createNotificationChannel(
-                          NotificationChannel(channelId, "Crosshair", NotificationManager.IMPORTANCE_LOW)
-                      )
-                      Notification.Builder(this, channelId)
-                  } else {
-                      Notification.Builder(this)
-                  }
-                  val n = builder
-                      .setContentTitle("Меню запущено")
+              private fun foreground() {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(NotificationChannel("x", "Crosshair", NotificationManager.IMPORTANCE_LOW))
+                  val n = Notification.Builder(this, "x")
+                      .setContentTitle("Crosshair")
                       .setSmallIcon(android.R.drawable.ic_menu_compass)
                       .build()
-
-                  if (Build.VERSION.SDK_INT >= 34) {
-                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                  } else {
-                      startForeground(1, n)
-                  }
-              }
-          }
-          EOF
-          cat > app/src/main/java/com/example/crosshair/CrosshairView.kt <<'EOF'
-          package com.example.crosshair
-
-          import android.content.Context
-          import android.graphics.Canvas
-          import android.graphics.Color
-          import android.graphics.Paint
-          import android.view.View
-
-          class CrosshairView(context: Context) : View(context) {
-
-              var shape = 0
-              var sizePx = 30f
-              var thickPx = 4f
-              var color = Color.RED
-
-              private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-              override fun onDraw(canvas: Canvas) {
-                  val cx = width / 2f
-                  val cy = height / 2f
-                  val r = sizePx / 2f
-                  paint.color = color
-                  when (shape) {
-                      0 -> {
-                          paint.style = Paint.Style.FILL
-                          canvas.drawCircle(cx, cy, r, paint)
-                      }
-                      1 -> {
-                          paint.style = Paint.Style.STROKE
-                          paint.strokeWidth = thickPx
-                          canvas.drawLine(cx - r, cy, cx + r, cy, paint)
-                          canvas.drawLine(cx, cy - r, cx, cy + r, paint)
-                      }
-                      2 -> {
-                          paint.style = Paint.Style.STROKE
-                          paint.strokeWidth = thickPx
-                          canvas.drawCircle(cx, cy, r, paint)
-                      }
-                      else -> {
-                          paint.style = Paint.Style.STROKE
-                          paint.strokeWidth = thickPx
-                          val gap = r * 0.35f
-                          canvas.drawLine(cx - r, cy, cx - gap, cy, paint)
-                          canvas.drawLine(cx + gap, cy, cx + r, cy, paint)
-                          canvas.drawLine(cx, cy - r, cx, cy - gap, paint)
-                          canvas.drawLine(cx, cy + gap, cx, cy + r, paint)
-                      }
-                  }
-              }
-          }
-          EOF
-          cat > app/src/main/java/com/example/crosshair/BootReceiver.kt <<'EOF'
-          package com.example.crosshair
-
-          import android.content.BroadcastReceiver
-          import android.content.Context
-          import android.content.Intent
-          import android.os.Build
-          import android.provider.Settings
-
-          class BootReceiver : BroadcastReceiver() {
-              override fun onReceive(context: Context, intent: Intent) {
-                  if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-                  val on = context.getSharedPreferences("cfg", Context.MODE_PRIVATE)
-                      .getBoolean("autostart", false)
-                  if (on && Settings.canDrawOverlays(context)) {
-                      val i = Intent(context, CrosshairService::class.java)
-                      if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
-                  }
-              }
-          }
-          EOF
-          cat > app/src/main/java/com/example/crosshair/MoverActivity.kt <<'EOF'
-          package com.example.crosshair
-
-          import android.app.Activity
-          import android.app.AlertDialog
-          import android.content.ClipData
-          import android.content.Context
-          import android.content.Intent
-          import android.graphics.Color
-          import android.net.Uri
-          import android.os.Bundle
-          import android.view.DragEvent
-          import android.view.Gravity
-          import android.view.View
-          import android.view.ViewGroup
-          import android.widget.ArrayAdapter
-          import android.widget.Button
-          import android.widget.EditText
-          import android.widget.LinearLayout
-          import android.widget.ListView
-          import android.widget.TextView
-          import android.widget.Toast
-          import androidx.documentfile.provider.DocumentFile
-
-          class MoverActivity : Activity() {
-
-              private val rootUris = ArrayList<Uri>()
-              private var moveMode = true
-              private var busy = false
-              private var dragItems: List<DocumentFile> = emptyList()
-
-              private lateinit var top: Pane
-              private lateinit var bottom: Pane
-              private lateinit var active: Pane
-              private lateinit var modeBtn: Button
-
-              private val prefs by lazy { getSharedPreferences("cfg", Context.MODE_PRIVATE) }
-              private val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-
-              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-
-              // ------------------------------------------------------------------- pane
-
-              private inner class Pane {
-                  val stack = ArrayList<DocumentFile>()
-                  var items: List<DocumentFile> = emptyList()
-                  val selected = ArrayList<DocumentFile>()
-                  val pathView = TextView(this@MoverActivity)
-                  val list = ListView(this@MoverActivity)
-                  val box = LinearLayout(this@MoverActivity)
-
-                  init {
-                      box.orientation = LinearLayout.VERTICAL
-                      val head = LinearLayout(this@MoverActivity)
-                      head.orientation = LinearLayout.HORIZONTAL
-                      head.gravity = Gravity.CENTER_VERTICAL
-                      pathView.textSize = 13f
-                      pathView.setPadding(dp(6), dp(6), dp(6), dp(6))
-                      head.addView(pathView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                      val rootsBtn = Button(this@MoverActivity)
-                      rootsBtn.text = "Мои папки"
-                      rootsBtn.textSize = 11f
-                      rootsBtn.setOnClickListener {
-                          setActive(this@Pane)
-                          stack.clear()
-                          selected.clear()
-                          refresh()
-                      }
-                      head.addView(rootsBtn)
-                      box.addView(head)
-                      box.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-                      list.setOnItemClickListener { _, _, pos, _ ->
-                          setActive(this@Pane)
-                          if (stack.isEmpty()) {
-                              when {
-                                  pos < rootUris.size -> openRoot(this@Pane, rootUris[pos])
-                                  pos == rootUris.size -> addRoot(2)
-                                  pos == rootUris.size + 1 -> addRoot(0)
-                                  else -> addRoot(1)
-                              }
-                          } else if (pos in items.indices) {
-                              val f = items[pos]
-                              if (f.isDirectory) {
-                                  selected.clear()
-                                  stack.add(f)
-                                  refresh()
-                              } else {
-                                  toggle(f)
-                              }
-                          }
-                      }
-
-                      list.setOnItemLongClickListener { _, v, pos, _ ->
-                          setActive(this@Pane)
-                          if (stack.isEmpty()) {
-                              if (pos < rootUris.size) confirmRemoveRoot(pos)
-                          } else if (pos in items.indices) {
-                              val f = items[pos]
-                              if (selected.none { it.uri == f.uri }) {
-                                  selected.clear()
-                                  selected.add(f)
-                              }
-                              dragItems = ArrayList(selected)
-                              v.startDragAndDrop(
-                                  ClipData.newPlainText("files", "files"),
-                                  View.DragShadowBuilder(v),
-                                  null,
-                                  0
-                              )
-                          }
-                          true
-                      }
-
-                      list.setOnDragListener { _, e ->
-                          when (e.action) {
-                              DragEvent.ACTION_DRAG_STARTED -> true
-                              DragEvent.ACTION_DRAG_ENTERED -> {
-                                  pathView.setBackgroundColor(Color.argb(110, 40, 190, 90))
-                                  true
-                              }
-                              DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
-                                  paintHeader()
-                                  true
-                              }
-                              DragEvent.ACTION_DROP -> {
-                                  paintHeader()
-                                  handleDrop(this@Pane, list.pointToPosition(e.x.toInt(), e.y.toInt()))
-                                  true
-                              }
-                              else -> true
-                          }
-                      }
-                  }
-
-                  fun paintHeader() {
-                      pathView.setBackgroundColor(
-                          if (active === this) Color.argb(70, 40, 130, 240) else Color.TRANSPARENT
-                      )
-                  }
-
-                  fun toggle(f: DocumentFile) {
-                      val idx = list.firstVisiblePosition
-                      val ex = selected.firstOrNull { it.uri == f.uri }
-                      if (ex != null) selected.remove(ex) else selected.add(f)
-                      refresh()
-                      list.setSelection(idx)
-                  }
-
-                  fun refresh() {
-                      if (stack.isEmpty()) {
-                          pathView.text = "Мои папки"
-                          items = emptyList()
-                          val names = rootUris.map { rootName(it) } +
-                              listOf(
-                                  "[+] Папка Blockman Go (Android/data)",
-                                  "[+] Добавить другую папку",
-                                  "[+] Android/data целиком"
-                              )
-                          list.adapter = ArrayAdapter(this@MoverActivity, android.R.layout.simple_list_item_1, names)
-                      } else {
-                          items = stack.last().listFiles().sortedWith(
-                              compareByDescending<DocumentFile> { it.isDirectory }.thenBy { it.name?.lowercase() }
-                          )
-                          val names = items.map { f ->
-                              val mark = if (selected.any { it.uri == f.uri }) "✓ " else ""
-                              val dir = if (f.isDirectory) "[папка] " else ""
-                              mark + dir + (f.name ?: "?")
-                          }
-                          list.adapter = ArrayAdapter(this@MoverActivity, android.R.layout.simple_list_item_1, names)
-                          pathView.text = stack.joinToString("/") { it.name ?: "?" }
-                      }
-                      paintHeader()
-                  }
-
-                  fun up(): Boolean {
-                      return when {
-                          stack.size > 1 -> {
-                              stack.removeAt(stack.size - 1)
-                              selected.clear()
-                              refresh()
-                              true
-                          }
-                          stack.size == 1 -> {
-                              stack.clear()
-                              selected.clear()
-                              refresh()
-                              true
-                          }
-                          else -> false
-                      }
-                  }
-              }
-
-              // ----------------------------------------------------------------- screen
-
-              override fun onCreate(b: Bundle?) {
-                  super.onCreate(b)
-                  val pad = dp(8)
-                  val root = LinearLayout(this)
-                  root.orientation = LinearLayout.VERTICAL
-                  root.setPadding(pad, pad, pad, pad)
-
-                  top = Pane()
-                  bottom = Pane()
-                  active = top
-
-                  val hint = TextView(this)
-                  hint.textSize = 12f
-                  hint.text = "Открой нужные папки сверху и снизу. Зажми файл и перетащи его в другую часть экрана."
-                  root.addView(hint)
-
-                  root.addView(top.box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-
-                  val bar = LinearLayout(this)
-                  bar.orientation = LinearLayout.HORIZONTAL
-                  modeBtn = Button(this)
-                  modeBtn.textSize = 11f
-                  modeBtn.setOnClickListener {
-                      moveMode = !moveMode
-                      updateModeText()
-                  }
-                  updateModeText()
-                  bar.addView(modeBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f))
-                  addBarBtn(bar, "↓ Вниз") { sendSelected(top, bottom) }
-                  addBarBtn(bar, "↑ Вверх") { sendSelected(bottom, top) }
-                  addBarBtn(bar, "Новая папка") { newFolder(active) }
-                  root.addView(bar)
-
-                  root.addView(bottom.box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-                  setContentView(root)
-
-                  val persisted = contentResolver.persistedUriPermissions.map { it.uri }
-                  (prefs.getStringSet("roots", emptySet()) ?: emptySet()).forEach { s ->
-                      val u = Uri.parse(s)
-                      if (persisted.contains(u)) rootUris.add(u)
-                  }
-                  top.refresh()
-                  bottom.refresh()
-              }
-
-              private fun addBarBtn(bar: LinearLayout, t: String, onClick: () -> Unit) {
-                  val bt = Button(this)
-                  bt.text = t
-                  bt.textSize = 11f
-                  bt.setOnClickListener { onClick() }
-                  bar.addView(bt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-              }
-
-              private fun updateModeText() {
-                  modeBtn.text = if (moveMode) "Режим: ПЕРЕНОС" else "Режим: КОПИЯ"
-              }
-
-              private fun setActive(p: Pane) {
-                  active = p
-                  top.paintHeader()
-                  bottom.paintHeader()
-              }
-
-              private fun refreshBoth() {
-                  top.refresh()
-                  bottom.refresh()
-              }
-
-              private fun rootName(u: Uri): String {
-                  val d = DocumentFile.fromTreeUri(this, u)
-                  return "[корень] " + (d?.name ?: u.lastPathSegment ?: "?")
-              }
-
-              // -------------------------------------------------------------------- roots
-
-              private fun saveRoots() {
-                  prefs.edit().putStringSet("roots", rootUris.map { it.toString() }.toSet()).apply()
-              }
-
-              private fun addRoot(mode: Int) {
-                  val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-                      rw or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                  )
-                  if (mode == 1) {
-                      i.putExtra(
-                          "android.provider.extra.INITIAL_URI",
-                          Uri.parse("content://com.android.externalstorage.documents/document/primary%3AAndroid%2Fdata")
-                      )
-                  } else if (mode == 2) {
-                      i.putExtra(
-                          "android.provider.extra.INITIAL_URI",
-                          Uri.parse(
-                              "content://com.android.externalstorage.documents/document/" +
-                                  "primary%3AAndroid%2Fdata%2Fcom.sandboxol.blockymods"
-                          )
-                      )
-                      toast("Нажми «Использовать эту папку» внизу экрана")
-                  }
-                  startActivityForResult(i, 1)
-              }
-
-              @Deprecated("Deprecated in Java")
-              override fun onActivityResult(req: Int, res: Int, data: Intent?) {
-                  super.onActivityResult(req, res, data)
-                  val uri = data?.data
-                  if (req != 1 || res != RESULT_OK || uri == null) return
-                  try {
-                      contentResolver.takePersistableUriPermission(uri, rw)
-                  } catch (e: Exception) {
-                      toast("Эту папку система не разрешила открыть")
-                      return
-                  }
-                  if (!rootUris.contains(uri)) rootUris.add(uri)
-                  saveRoots()
-                  refreshBoth()
-              }
-
-              private fun openRoot(p: Pane, u: Uri) {
-                  val d = DocumentFile.fromTreeUri(this, u)
-                  if (d == null) {
-                      toast("Не удалось открыть папку")
-                      return
-                  }
-                  p.selected.clear()
-                  p.stack.clear()
-                  p.stack.add(d)
-                  p.refresh()
-                  if (p.items.isEmpty()) toast("Папка пуста или нет доступа")
-              }
-
-              private fun confirmRemoveRoot(pos: Int) {
-                  AlertDialog.Builder(this)
-                      .setMessage("Убрать эту папку из списка? Файлы не удаляются.")
-                      .setPositiveButton("Убрать") { _, _ ->
-                          rootUris.removeAt(pos)
-                          saveRoots()
-                          refreshBoth()
-                      }
-                      .setNegativeButton("Отмена", null)
-                      .show()
-              }
-
-              // ------------------------------------------------------------------ actions
-
-              private fun newFolder(p: Pane) {
-                  val cur = p.stack.lastOrNull()
-                  if (cur == null) {
-                      toast("Сначала открой папку")
-                      return
-                  }
-                  val et = EditText(this)
-                  AlertDialog.Builder(this)
-                      .setTitle("Новая папка")
-                      .setView(et)
-                      .setPositiveButton("Создать") { _, _ ->
-                          val n = et.text.toString().trim()
-                          if (n.isNotEmpty()) {
-                              if (cur.createDirectory(n) == null) toast("Не удалось создать папку")
-                              refreshBoth()
-                          }
-                      }
-                      .setNegativeButton("Отмена", null)
-                      .show()
-              }
-
-              private fun sendSelected(from: Pane, to: Pane) {
-                  val dir = to.stack.lastOrNull()
-                  if (dir == null) {
-                      toast("Сначала открой папку в другой части экрана")
-                      return
-                  }
-                  if (from.selected.isEmpty()) {
-                      toast("Сначала отметь файлы нажатием")
-                      return
-                  }
-                  transfer(ArrayList(from.selected), dir)
-              }
-
-              private fun handleDrop(target: Pane, pos: Int) {
-                  setActive(target)
-                  if (dragItems.isEmpty() || busy) return
-                  val dir: DocumentFile? =
-                      if (pos in target.items.indices && target.items[pos].isDirectory) target.items[pos]
-                      else target.stack.lastOrNull()
-                  if (dir == null) {
-                      toast("Сначала открой папку в этой части экрана")
-                      return
-                  }
-                  val files = dragItems
-                  dragItems = emptyList()
-                  transfer(files, dir)
-              }
-
-              private fun transfer(all: List<DocumentFile>, dst: DocumentFile) {
-                  if (busy) return
-                  for (f in all) {
-                      if (f.isDirectory && (dst.uri == f.uri || dst.uri.toString().startsWith(f.uri.toString()))) {
-                          toast("Нельзя перенести папку саму в себя")
-                          return
-                      }
-                  }
-                  val files = all.filter { f ->
-                      val ex = dst.findFile(f.name ?: "")
-                      ex == null || ex.uri != f.uri
-                  }
-                  if (files.isEmpty()) {
-                      toast("Файл уже лежит в этой папке")
-                      return
-                  }
-                  val conflicts = files.any { dst.findFile(it.name ?: "") != null }
-                  if (conflicts) {
-                      AlertDialog.Builder(this)
-                          .setMessage("Файлы с такими именами уже есть. Заменить их?")
-                          .setPositiveButton("Заменить") { _, _ -> doTransfer(files, dst) }
-                          .setNegativeButton("Отмена", null)
-                          .show()
-                  } else {
-                      doTransfer(files, dst)
-                  }
-              }
-
-              private fun doTransfer(files: List<DocumentFile>, dst: DocumentFile) {
-                  busy = true
-                  val move = moveMode
-                  val dlg = AlertDialog.Builder(this)
-                      .setMessage(if (move) "Идёт перенос…" else "Идёт копирование…")
-                      .setCancelable(false)
-                      .show()
-                  Thread {
-                      var ok = 0
-                      var fail = 0
-                      for (f in files) {
-                          try {
-                              copyDoc(f, dst)
-                              if (move && !f.delete()) throw Exception("delete")
-                              ok++
-                          } catch (e: Exception) {
-                              fail++
-                          }
-                      }
-                      runOnUiThread {
-                          dlg.dismiss()
-                          busy = false
-                          top.selected.clear()
-                          bottom.selected.clear()
-                          toast("Готово: $ok, ошибок: $fail")
-                          refreshBoth()
-                      }
-                  }.start()
-              }
-
-              private fun copyDoc(src: DocumentFile, dstDir: DocumentFile) {
-                  val name = src.name ?: throw Exception("no name")
-                  val existing = dstDir.findFile(name)
-                  if (existing != null && existing.uri == src.uri) throw Exception("same")
-                  if (src.isDirectory) {
-                      val nd: DocumentFile = if (existing != null && existing.isDirectory) existing
-                      else dstDir.createDirectory(name) ?: throw Exception("mkdir")
-                      for (c in src.listFiles()) copyDoc(c, nd)
-                  } else {
-                      val target: DocumentFile = existing ?: run {
-                          val c = dstDir.createFile(src.type ?: "application/octet-stream", name)
-                              ?: throw Exception("create")
-                          if (c.name != name) c.renameTo(name)
-                          c
-                      }
-                      val input = contentResolver.openInputStream(src.uri) ?: throw Exception("read")
-                      input.use { i ->
-                          val output = contentResolver.openOutputStream(target.uri, "wt") ?: throw Exception("write")
-                          output.use { o -> i.copyTo(o, 65536) }
-                      }
-                  }
-              }
-
-              @Deprecated("Deprecated in Java")
-              override fun onBackPressed() {
-                  if (!active.up()) super.onBackPressed()
-              }
-          }
-          EOF
-          cat > app/src/main/java/com/example/crosshair/MainActivity.kt <<'EOF'
-          package com.example.crosshair
-
-          import android.Manifest
-          import android.app.Activity
-          import android.content.Context
-          import android.content.Intent
-          import android.net.Uri
-          import android.os.Build
-          import android.os.Bundle
-          import android.provider.Settings
-          import android.text.InputType
-          import android.widget.CompoundButton
-          import android.widget.EditText
-          import android.widget.LinearLayout
-          import android.widget.Switch
-          import android.widget.TextView
-
-          class MainActivity : Activity() {
-
-              private lateinit var toggle: Switch
-              private lateinit var note: EditText
-
-              private val toggleListener = CompoundButton.OnCheckedChangeListener { _, on ->
-                  if (on) startMenu() else stopMenu()
-              }
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val pad = (20 * resources.displayMetrics.density).toInt()
-
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(pad, pad, pad, pad)
-                  }
-
-                  toggle = Switch(this).apply {
-                      text = "Показать плавающее меню"
-                      textSize = 18f
-                  }
-                  root.addView(toggle)
-
-                  root.addView(TextView(this).apply {
-                      text = "После включения на экране появится кнопка «+». Нажми на неё, чтобы открыть меню. Кнопку можно перетаскивать."
-                      setPadding(0, pad, 0, 0)
-                  })
-
-                  root.addView(TextView(this).apply {
-                      text = "Заметка на экране (включается в меню, вкладка «Утилиты»):"
-                      setPadding(0, pad, 0, 0)
-                  })
-
-                  note = EditText(this).apply {
-                      hint = "Например: план ролика"
-                      inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                      setText(getSharedPreferences("cfg", Context.MODE_PRIVATE).getString("note", ""))
-                  }
-                  root.addView(note)
-
-                  setContentView(root)
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  toggle.setOnCheckedChangeListener(null)
-                  toggle.isChecked = CrosshairService.running
-                  toggle.setOnCheckedChangeListener(toggleListener)
-              }
-
-              override fun onPause() {
-                  super.onPause()
-                  getSharedPreferences("cfg", Context.MODE_PRIVATE)
-                      .edit().putString("note", note.text.toString()).apply()
-              }
-
-              private fun startMenu() {
-                  if (!Settings.canDrawOverlays(this)) {
-                      toggle.isChecked = false
-                      startActivity(
-                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                      )
-                      return
-                  }
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-                  }
-                  val i = Intent(this, CrosshairService::class.java)
-                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
-              }
-
-              private fun stopMenu() {
-                  stopService(Intent(this, CrosshairService::class.java))
+                  if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  else startForeground(1, n)
               }
           }
           EOF
