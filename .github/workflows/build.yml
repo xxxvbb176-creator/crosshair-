@@ -147,6 +147,7 @@ jobs:
           import android.content.*
           import android.content.pm.ServiceInfo
           import android.graphics.*
+          import android.graphics.drawable.GradientDrawable
           import android.os.*
           import android.view.*
           import android.widget.*
@@ -288,7 +289,10 @@ jobs:
                   val size = dp(get("bsize", 46))
                   plus.layoutParams = LinearLayout.LayoutParams(size, size)
                   plus.alpha = if (ghost) 0.15f else get("balpha", 100) / 100f
-                  plus.setBackgroundColor(accent())
+                  val circle = round(Color.argb(220, 28, 28, 28), 0)
+                  circle.shape = GradientDrawable.OVAL
+                  circle.setStroke(dp(2), accent())
+                  plus.background = circle
               }
 
               private fun ping() {
@@ -387,9 +391,24 @@ jobs:
               private fun render() {
                   panel.removeAllViews()
                   applyPlus()
-                  panel.setBackgroundColor(listOf(Color.rgb(24, 14, 16), Color.rgb(12, 18, 30), Color.rgb(12, 24, 17))[get("theme", 0)])
-                  chips(listOf(t("Прицел", "Aim"), t("Вид", "Style"), t("Утилиты", "Tools"), t("Игра", "Game")), tab) { tab = it }
+                  panel.background = round(listOf(Color.argb(236, 24, 14, 16), Color.argb(236, 12, 18, 30), Color.argb(236, 12, 24, 17))[get("theme", 0)], 14)
+                  tabs()
                   if (tab == 0) {
+                      lbl(t("Выбери язык", "Choose language"))
+                      chips(listOf("Русский", "English"), if (p.getBoolean("en", false)) 1 else 0) {
+                          p.edit().putBoolean("en", it == 1).apply()
+                          updateStats()
+                      }
+                      lbl(t("Мой Telegram-канал", "My Telegram channel"))
+                      button(t("Подписаться", "Subscribe")) {
+                          val link = android.net.Uri.parse("https://t.me/tymanchikofficial")
+                          try {
+                              startActivity(Intent(Intent.ACTION_VIEW, link).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                          } catch (e: Exception) {
+                              Toast.makeText(this, "t.me/tymanchikofficial", Toast.LENGTH_LONG).show()
+                          }
+                      }
+                  } else if (tab == 1) {
                       switch(t("Включить прицел", "Show crosshair"), "on")
                       chips(listOf(t("Точка", "Dot"), t("Крест", "Cross"), t("Круг", "Circle"), t("Крест+", "Cross+")), get("shape", 0)) { save("shape", it) }
                       slider(t("Размер", "Size"), "size", 2, 60, 14)
@@ -398,33 +417,44 @@ jobs:
                       slider(t("Смещение X", "Offset X"), "x", -100, 100, 0)
                       slider(t("Смещение Y", "Offset Y"), "y", -100, 100, 0)
                       val colors = listOf(Color.RED, Color.GREEN, Color.WHITE, Color.CYAN, Color.YELLOW, Color.MAGENTA)
-                      val names = listOf(t("Красн", "Red"), t("Зелён", "Green"), t("Белый", "White"), t("Голуб", "Cyan"), t("Жёлт", "Yellow"), t("Фиол", "Purple"))
-                      chips(names, colors.indexOf(get("color", Color.RED))) { save("color", colors[it]) }
+                      lbl(t("Цвет", "Color"))
+                      colorRow(colors)
+                      lbl(t("Пресеты", "Presets"))
                       for (n in 1..2) {
-                          button(t("Сохранить пресет $n", "Save preset $n")) {
+                          val row = LinearLayout(c)
+                          val save = Button(c)
+                          save.text = t("Сохранить $n", "Save $n")
+                          save.setOnClickListener {
                               val e = p.edit()
                               keys.forEach { (k, d) -> e.putInt("p$n$k", get(k, d)) }
                               e.apply()
+                              Toast.makeText(this, t("Пресет сохранён", "Preset saved"), Toast.LENGTH_SHORT).show()
                           }
-                          button(t("Загрузить пресет $n", "Load preset $n")) {
+                          val load = Button(c)
+                          load.text = t("Загрузить $n", "Load $n")
+                          load.setOnClickListener {
                               if (p.contains("p${n}size")) {
                                   val e = p.edit()
                                   keys.forEach { (k, d) -> e.putInt(k, get("p$n$k", d)) }
                                   e.apply()
                                   cross.invalidate()
                                   render()
+                              } else {
+                                  Toast.makeText(this, t("Пресет пуст", "Preset is empty"), Toast.LENGTH_SHORT).show()
                               }
                           }
+                          row.addView(save, LinearLayout.LayoutParams(0, -2, 1f))
+                          row.addView(load, LinearLayout.LayoutParams(0, -2, 1f))
+                          panel.addView(row)
                       }
-                  } else if (tab == 1) {
+                  } else if (tab == 2) {
+                      lbl(t("Тема", "Theme"))
                       chips(listOf(t("Красная", "Red"), t("Синяя", "Blue"), t("Зелёная", "Green")), get("theme", 0)) { save("theme", it) }
                       slider(t("Размер кнопки +", "+ button size"), "bsize", 36, 80, 46)
                       slider(t("Прозрачность кнопки, %", "Button opacity, %"), "balpha", 20, 100, 100)
                       switch(t("Запуск при включении телефона", "Start on boot"), "autostart")
-                      chips(listOf("Русский", "English"), if (p.getBoolean("en", false)) 1 else 0) {
-                          p.edit().putBoolean("en", it == 1).apply()
-                      }
-                  } else if (tab == 2) {
+                      hint(t("Двойное нажатие на «+» делает кнопку почти невидимой.", "Double tap + to make it almost invisible."))
+                  } else if (tab == 3) {
                       switch(t("Время и батарея", "Time and battery"), "clock")
                       switch(t("Показывать заметку", "Show note"), "shownote")
                       button(if (timerOn) t("Стоп таймер", "Stop timer") else t("Старт таймер", "Start timer")) {
@@ -450,6 +480,70 @@ jobs:
                       cps()
                   }
                   button(t("Закрыть меню", "Close menu")) { stopSelf() }
+              }
+
+              private fun round(color: Int, radius: Int): GradientDrawable {
+                  val d = GradientDrawable()
+                  d.setColor(color)
+                  d.cornerRadius = dp(radius).toFloat()
+                  return d
+              }
+
+              private fun tabs() {
+                  val row = LinearLayout(c)
+                  val names = listOf(t("Главная", "Home"), t("Прицел", "Aim"), t("Вид", "Style"), t("Утилиты", "Tools"), t("Игра", "Game"))
+                  names.forEachIndexed { i, n ->
+                      val v = TextView(c)
+                      v.text = n
+                      v.textSize = 11f
+                      v.gravity = Gravity.CENTER
+                      v.setPadding(0, dp(8), 0, dp(8))
+                      v.setTextColor(if (i == tab) accent() else Color.LTGRAY)
+                      if (i == tab) v.setTypeface(null, Typeface.BOLD)
+                      v.setOnClickListener {
+                          tab = i
+                          render()
+                      }
+                      row.addView(v, LinearLayout.LayoutParams(0, -2, 1f))
+                  }
+                  panel.addView(row)
+              }
+
+              private fun lbl(s: String) {
+                  val v = TextView(c)
+                  v.text = s
+                  v.setTextColor(Color.WHITE)
+                  v.setPadding(0, dp(10), 0, 0)
+                  panel.addView(v)
+              }
+
+              private fun hint(s: String) {
+                  val v = TextView(c)
+                  v.text = s
+                  v.textSize = 12f
+                  v.setTextColor(Color.LTGRAY)
+                  v.setPadding(0, dp(8), 0, 0)
+                  panel.addView(v)
+              }
+
+              private fun colorRow(colors: List<Int>) {
+                  val row = LinearLayout(c)
+                  colors.forEach { col ->
+                      val chosen = col == get("color", Color.RED)
+                      val dot = round(col, 0)
+                      dot.shape = GradientDrawable.OVAL
+                      dot.setStroke(dp(if (chosen) 3 else 1), if (chosen) Color.WHITE else Color.GRAY)
+                      val v = View(c)
+                      v.background = dot
+                      v.setOnClickListener {
+                          save("color", col)
+                          render()
+                      }
+                      val l = LinearLayout.LayoutParams(dp(32), dp(32))
+                      l.setMargins(0, dp(6), dp(8), 0)
+                      row.addView(v, l)
+                  }
+                  panel.addView(row)
               }
 
               private fun save(k: String, v: Int) {
@@ -485,7 +579,8 @@ jobs:
                       v.gravity = Gravity.CENTER
                       v.setPadding(0, dp(9), 0, dp(9))
                       v.setTextColor(Color.WHITE)
-                      v.setBackgroundColor(if (i == selected) Color.rgb(230, 40, 50) else Color.DKGRAY)
+                      v.textSize = 12f
+                      v.background = round(if (i == selected) accent() else Color.argb(90, 255, 255, 255), 8)
                       v.setOnClickListener {
                           pick(i)
                           render()
